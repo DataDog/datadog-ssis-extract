@@ -105,14 +105,13 @@ uninstall still removes what the failed run created.
 | `-HttpProxy` | the system proxy | e.g. `http://proxy.contoso.com:8080` |
 | `-Overrides` | none | an `overrides.json` for the interpreter, e.g. to map SQL Server host names to Datadog accounts |
 | `-StartNow` | off | run the job once right after installing |
-| `-AdoptJob` | off | take ownership of a job an earlier installer version created (see [Uninstall](#uninstall)) |
 
 Relative paths (`-ApiKeyFile`, `-Overrides`, `-InstallDir`, `-OutRoot`) are resolved against the current directory
 before they are checked and written into the job, so the job gets absolute paths.
 
 It stops with an error, having changed nothing, when a required parameter is missing, when the key file doesn't
 exist, when `-IntakeUrl` isn't HTTPS, when no catalog folder matches `-Projects`, when a job named `-JobName` exists
-that this installer has no record of creating (see `-AdoptJob` under [Uninstall](#uninstall)), or when the ownership records can't be trusted (see [Uninstall](#uninstall)). It
+that this installer didn't create, or when the ownership records can't be trusted (see [Uninstall](#uninstall)). It
 also stops as soon as a permission change on a file or folder fails (`icacls`), instead of continuing with a job that
 couldn't read its files.
 
@@ -156,11 +155,6 @@ pages, a few minutes after the first upload.
 This removes the job, but only one the installer created: it records the job's id when it creates it. Any other job
 with that name is left alone and uninstall (or install) stops, having changed nothing.
 
-Jobs installed by an earlier version of the installer have no such record. To keep managing one, run the install (or
-the uninstall) once with `-AdoptJob`: the installer then takes ownership of the job named `-JobName`, but only if it
-still has the installer's description and runs the fetcher in its first step, and never when a record names another
-job.
-
 The key file is yours, so it is kept; add `-RemoveApiKeyFile` to delete it, which only happens if no other job uses the
 same file. The installer records what it created itself, per SQL Server instance: the job, the login, the users, the
 role memberships, the folder and environment permissions, the credential and the proxy. Those records (UTF-8 JSON) live
@@ -174,8 +168,7 @@ and only once no other job still uses them:
 - the credential, once no proxy uses it;
 - the account's grants, users and login, and the read on the key file that the installer granted it (recorded by the
   account's SID, so it goes even after the account is deleted), once no other job runs as that account through any
-  proxy. A grant the account already had on the key file is kept, and so is the key file grant of an install made by
-  an earlier version, which didn't record it;
+  proxy. A grant the account already had on the key file is kept;
 - the fetcher script, once no other job on the same SQL Server instance runs it from `-InstallDir` (so give each
   instance its own `-InstallDir`).
 

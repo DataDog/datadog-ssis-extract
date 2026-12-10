@@ -34,9 +34,7 @@ param(
   [string]$InstallDir = 'C:\dd-ssis-extract',
   [string]$OutRoot = 'C:\dd-export',
   # the api key file; created by you before install, only the run-as account (and administrators) may read it
-  [string]$ApiKeyFile,
-  # take ownership of a job named -JobName that an installer older than job records created (see readme.md)
-  [switch]$AdoptJob
+  [string]$ApiKeyFile
 )
 $ErrorActionPreference = 'Stop'
 
@@ -135,19 +133,11 @@ function Get-ProxyUsers([string]$proxy) {
   Get-Names (Invoke-Sql msdb 'SELECT DISTINCT j.name FROM dbo.sysjobsteps s JOIN dbo.sysjobs j ON j.job_id = s.job_id JOIN dbo.sysproxies p ON p.proxy_id = s.proxy_id WHERE p.name = @proxy AND j.name <> @job' @{ '@proxy' = $proxy; '@job' = $JobName })
 }
 
-# a job is this installer's when its ownership record names the job's id. a job without a record is adopted only on
-# request (-AdoptJob), and only if it looks like one an older installer created: its description, and the fetcher in
-# its first step. a record for another id is never overridden.
-$jobDescription = 'Uploads SSIS catalog metadata and run history to Datadog Data Observability (dd-ssis-extract).'
-function Test-OwnedJob($id) {
-  $record = @((Read-State job $JobName).created)
-  if ($record.Count) { return $record -contains "job:$id" }
-  if (-not $AdoptJob) { return $false }
-  [bool](Invoke-Sql msdb 'SELECT COUNT(*) AS n FROM dbo.sysjobs j JOIN dbo.sysjobsteps s ON s.job_id = j.job_id WHERE j.job_id = @id AND j.description = @d AND s.step_id = 1 AND s.subsystem = N''CmdExec'' AND s.command LIKE N''%dd-ssis-extract.ps1%''' @{ '@id' = [guid]"$id"; '@d' = $jobDescription }).Rows[0].n
-}
+# a job is this installer's only when its ownership record names the job's id
+function Test-OwnedJob($id) { (Read-State job $JobName).created -contains "job:$id" }
 $jobId = @(Get-Names (Invoke-Sql msdb 'SELECT job_id FROM dbo.sysjobs WHERE name = @job' @{ '@job' = $JobName }) 'job_id') | Select-Object -First 1
 if ($jobId -and -not (Test-OwnedJob $jobId)) {
-  throw "a job named '$JobName' exists but this installer has no record of creating it, so it is left alone. if an earlier version of this installer created it, pass -AdoptJob; otherwise pass another -JobName. nothing was changed."
+  throw "a job named '$JobName' exists but this installer did not create it; uninstall it with the installer that created it, or choose another -JobName. nothing was changed."
 }
 
 # revokes and drops what this installer granted or created for an account, unless another job still runs as it
@@ -381,7 +371,7 @@ $interval = if ($EveryHours -eq 24) { 0 } else { $EveryHours }
 $schedule = if ($EveryHours -eq 24) { "daily at $StartTime" } else { "every $EveryHours h from $StartTime" }
 # the job is recorded before anything else is added to it, so a retry after a failure here still owns it
 if (-not $jobId) {
-  $jobId = (Invoke-Sql msdb 'DECLARE @id uniqueidentifier; EXEC dbo.sp_add_job @job_name = @job, @description = @d, @job_id = @id OUTPUT; SELECT @id AS id' @{ '@job' = $JobName; '@d' = $jobDescription }).Rows[0].id
+  $jobId = (Invoke-Sql msdb 'DECLARE @id uniqueidentifier; EXEC dbo.sp_add_job @job_name = @job, @description = @d, @job_id = @id OUTPUT; SELECT @id AS id' @{ '@job' = $JobName; '@d' = 'Uploads SSIS catalog metadata and run history to Datadog Data Observability (dd-ssis-extract).' }).Rows[0].id
 }
 Save-State job $JobName @{ created = @("job:$jobId") }
 Invoke-Sql msdb @'
