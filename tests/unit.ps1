@@ -31,9 +31,9 @@ $redactions = @(
   @{ text = 'Server=s;Password="say ""hi;there""";x=1'; gone = 'say', 'there'; kept = ';x=1' }
   @{ text = '/CONNECTION "Orders";"\"Data Source=x;Password=p4ss;\""'; gone = 'p4ss'; kept = '/CONNECTION "Orders"' }
   @{ text = '/CONNECTION "y";"\"Server=h;Pwd=\"p;q\";Initial Catalog=c\""'; gone = 'p;q', 'q\"'; kept = ';Initial Catalog=c' }
-  @{ text = 'powershell -File x.ps1 -ApiKey 0123456789abcdef -Site datadoghq.com'; gone = '0123456789abcdef'; kept = '-Site datadoghq.com' }
-  @{ text = "run.ps1 -ApiKey:'0123456789abcdef'"; gone = '0123456789abcdef'; kept = 'run.ps1' }
-  @{ text = 'set DD_API_KEY=0123456789abcdef&& run'; gone = '0123456789abcdef'; kept = 'set ' }
+  @{ text = 'powershell -File x.ps1 -ApiKey not.a.real.key -Site datadoghq.com'; gone = 'not.a.real.key'; kept = '-Site datadoghq.com' }
+  @{ text = "run.ps1 -ApiKey:'not.a.real.key'"; gone = 'not.a.real.key'; kept = 'run.ps1' }
+  @{ text = 'set DD_API_KEY=not.a.real.key&& run'; gone = 'not.a.real.key'; kept = 'set ' }
 )
 foreach ($c in $redactions) {
   $out = Protect-Text $c.text
