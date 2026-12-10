@@ -34,7 +34,9 @@ param(
   [string]$InstallDir = 'C:\dd-ssis-extract',
   [string]$OutRoot = 'C:\dd-export',
   # the api key file; created by you before install, only the run-as account (and administrators) may read it
-  [string]$ApiKeyFile
+  [string]$ApiKeyFile,
+  # take ownership of a job named -JobName that an installer older than job records created (see readme.md)
+  [switch]$AdoptJob
 )
 $ErrorActionPreference = 'Stop'
 
@@ -133,15 +135,20 @@ function Get-ProxyUsers([string]$proxy) {
   Get-Names (Invoke-Sql msdb 'SELECT DISTINCT j.name FROM dbo.sysjobsteps s JOIN dbo.sysjobs j ON j.job_id = s.job_id JOIN dbo.sysproxies p ON p.proxy_id = s.proxy_id WHERE p.name = @proxy AND j.name <> @job' @{ '@proxy' = $proxy; '@job' = $JobName })
 }
 
-# a job is this installer's when its ownership record names the job's id. jobs installed before the installer kept
-# job records carry its description and run the fetcher in their first step
+# a job is this installer's when its ownership record names the job's id. a job without a record is adopted only on
+# request (-AdoptJob), and only if it looks like one an older installer created: its description, and the fetcher in
+# its first step. a record for another id is never overridden.
 $jobDescription = 'Uploads SSIS catalog metadata and run history to Datadog Data Observability (dd-ssis-extract).'
 function Test-OwnedJob($id) {
-  if ((Read-State job $JobName).created -contains "job:$id") { return $true }
+  $record = @((Read-State job $JobName).created)
+  if ($record.Count) { return $record -contains "job:$id" }
+  if (-not $AdoptJob) { return $false }
   [bool](Invoke-Sql msdb 'SELECT COUNT(*) AS n FROM dbo.sysjobs j JOIN dbo.sysjobsteps s ON s.job_id = j.job_id WHERE j.job_id = @id AND j.description = @d AND s.step_id = 1 AND s.subsystem = N''CmdExec'' AND s.command LIKE N''%dd-ssis-extract.ps1%''' @{ '@id' = [guid]"$id"; '@d' = $jobDescription }).Rows[0].n
 }
 $jobId = @(Get-Names (Invoke-Sql msdb 'SELECT job_id FROM dbo.sysjobs WHERE name = @job' @{ '@job' = $JobName }) 'job_id') | Select-Object -First 1
-if ($jobId -and -not (Test-OwnedJob $jobId)) { throw "a job named '$JobName' exists but this installer did not create it, so it is left alone; pass another -JobName. nothing was changed." }
+if ($jobId -and -not (Test-OwnedJob $jobId)) {
+  throw "a job named '$JobName' exists but this installer has no record of creating it, so it is left alone. if an earlier version of this installer created it, pass -AdoptJob; otherwise pass another -JobName. nothing was changed."
+}
 
 # revokes and drops what this installer granted or created for an account, unless another job still runs as it
 function Remove-AccountGrants([string]$login) {

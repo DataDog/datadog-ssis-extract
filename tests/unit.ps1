@@ -62,5 +62,23 @@ $absolute = Join-Path ([IO.Path]::GetTempPath()) 'dd-ssis-extract'
 Check 'path: absolute path kept' ((Resolve-FullPath $absolute) -eq $absolute)
 Check 'path: dot segments removed' ((Resolve-FullPath (Join-Path $absolute '..\dd-ssis-extract'.Replace('\', [IO.Path]::DirectorySeparatorChar))) -eq $absolute)
 
+# job ownership: the record decides; without one, only -AdoptJob and the installer's signature
+$JobName = 'dd-ssis-extract'
+$jobDescription = 'x'
+foreach ($definition in Import-Definitions (Join-Path $root 'install-dd-ssis-extract.ps1') 'Test-OwnedJob' @()) { . ([scriptblock]::Create($definition)) }
+function Read-State($kind, $name) { @{ created = $script:record } }
+function Invoke-Sql { [pscustomobject]@{ Rows = @([pscustomobject]@{ n = $script:signature }) } }
+$owned = '11111111-1111-1111-1111-111111111111'; $other = '22222222-2222-2222-2222-222222222222'
+foreach ($c in @(
+  @{ name = 'record names the job'; record = @("job:$owned"); signature = 0; adopt = $false; id = $owned; expect = $true }
+  @{ name = 'record names another job, even with the signature and -AdoptJob'; record = @("job:$owned"); signature = 1; adopt = $true; id = $other; expect = $false }
+  @{ name = 'no record, signature, no -AdoptJob'; record = @(); signature = 1; adopt = $false; id = $other; expect = $false }
+  @{ name = 'no record, signature, -AdoptJob'; record = @(); signature = 1; adopt = $true; id = $other; expect = $true }
+  @{ name = 'no record, no signature, -AdoptJob'; record = @(); signature = 0; adopt = $true; id = $other; expect = $false }
+)) {
+  $script:record = $c.record; $script:signature = $c.signature; $AdoptJob = $c.adopt
+  Check "job ownership: $($c.name)" ((Test-OwnedJob $c.id) -eq $c.expect)
+}
+
 if ($failures) { "$failures check(s) failed"; exit 1 }
 'all checks passed'
