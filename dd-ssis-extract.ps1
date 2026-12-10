@@ -34,8 +34,9 @@ $Utf8 = New-Object Text.UTF8Encoding $false
 # secrets never leave the host: values of parameters/variables flagged sensitive, password and api key values in
 # SQL Server Agent command lines, job history messages and ssis event messages (which echo command output and
 # connection strings)
-# a quoted value is matched whole, ; included, with doubled quotes inside it
-$SecretPattern = '(?i)\b(password|pwd|[a-z_]*api_?key)(\s*=\s*)("(?:""|[^"])*"|''(?:''''|[^''])*''|[^;"]*)'
+# a quoted value is matched whole, ; included: "..." and '...' with doubled quotes inside, and \"...\" as dtexec
+# arguments in job step commands escape them
+$SecretPattern = '(?i)\b(password|pwd|[a-z_]*api_?key)(\s*=\s*)("(?:""|[^"])*"|\\"(?:(?!\\").)*\\"|''(?:''''|[^''])*''|[^;"]*)'
 $ApiKeyArgPattern = '(?i)(-ApiKey[\s:]+)("[^"]*"|''[^'']*''|\S+)'
 $Redactions = @(
   'rows with sensitive = 1: every *value column is set to null'

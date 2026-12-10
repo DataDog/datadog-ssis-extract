@@ -30,6 +30,7 @@ $redactions = @(
   @{ text = "Server=s;Password='it''s;secret';x=1"; gone = 'it', 'secret'; kept = ';x=1' }
   @{ text = 'Server=s;Password="say ""hi;there""";x=1'; gone = 'say', 'there'; kept = ';x=1' }
   @{ text = '/CONNECTION "Orders";"\"Data Source=x;Password=p4ss;\""'; gone = 'p4ss'; kept = '/CONNECTION "Orders"' }
+  @{ text = '/CONNECTION "y";"\"Server=h;Pwd=\"p;q\";Initial Catalog=c\""'; gone = 'p;q', 'q\"'; kept = ';Initial Catalog=c' }
   @{ text = 'powershell -File x.ps1 -ApiKey 0123456789abcdef -Site datadoghq.com'; gone = '0123456789abcdef'; kept = '-Site datadoghq.com' }
   @{ text = "run.ps1 -ApiKey:'0123456789abcdef'"; gone = '0123456789abcdef'; kept = 'run.ps1' }
   @{ text = 'set DD_API_KEY=0123456789abcdef&& run'; gone = '0123456789abcdef'; kept = 'set ' }

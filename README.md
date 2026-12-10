@@ -51,7 +51,8 @@ What is redacted before the zip is written:
 
 - the value of every parameter and environment variable marked **sensitive**;
 - password, `pwd` and API key values (`Password=...`, `Pwd=...`, `*ApiKey=...`, `-ApiKey ...`) in Agent job step
-  commands, Agent job history messages and SSIS event messages. A quoted value (`Password='a;b'`) is redacted whole.
+  commands, Agent job history messages and SSIS event messages. A quoted value (`Password='a;b'`, `Password="a;b"`, or
+  `Password=\"a;b\"` as `dtexec` arguments in job steps escape it) is redacted whole.
 
 What is not redacted: the project file is uploaded as deployed. SSISDB stores sensitive values encrypted and
 `catalog.get_project` returns the project with its sensitive values removed (`DontSaveSensitive`), so a password in a
