@@ -79,7 +79,8 @@ non-sensitive property, is part of the project file and is uploaded. Mark such v
 Running the installer again with the same arguments changes nothing, apart from setting the credential's password
 again (so a rotated password is picked up). With different arguments it updates the job's step and schedule in place,
 and the job keeps its history. It never edits a schedule another job shares: if the job's schedule is shared, the
-installer detaches it from this job (the other jobs keep it unchanged) and gives this job its own. The installer
+installer gives this job its own schedule first, then detaches the shared one from this job (the other jobs keep it
+unchanged), so a failure leaves the job scheduled as before. The installer
 records each object as soon as it creates it, so if an install fails halfway, running it again finishes the job and
 uninstall still removes what the failed run created.
 
@@ -97,7 +98,7 @@ uninstall still removes what the failed run created.
 | `-Site` or `-IntakeUrl` | none (local mode: zips stay in `-OutRoot`) | your Datadog site, e.g. `datadoghq.com`, `datadoghq.eu`, `us5.datadoghq.com`. `-IntakeUrl` must be `https://` (plain `http://` only to `localhost`, for testing); redirects are not followed |
 | `-ApiKeyFile` | `<InstallDir>\api_key` | the key file from the prerequisites |
 | `-HistoryDays` | `7` | how far back each run reads executions and job history |
-| `-EveryHours`, `-StartTime` | `24`, `05:00` | the schedule, in server local time (`24` = daily) |
+| `-EveryHours`, `-StartTime` | `24`, `05:00` | the schedule, in server local time (`24` = daily; `-StartTime` as `HH:mm`, `00:00` to `23:59`) |
 | `-SqlInstance` | `.` (this host's default instance) | `HOST\INSTANCE` for a named instance |
 | `-JobName`, `-ProxyName`, `-CredentialName` | `dd-ssis-extract`, `dd_ssis_extract_proxy`, `dd_ssis_extract_cred` | rename to fit your conventions |
 | `-InstallDir`, `-OutRoot` | `C:\dd-ssis-extract`, `C:\dd-export` | use a separate `-InstallDir` per SQL Server instance |
@@ -171,8 +172,10 @@ and only once no other job still uses them:
 
 - the proxy, once no other job runs through it;
 - the credential, once no proxy uses it;
-- the account's grants, users and login, and its read on the key file, once no other job runs as that account through
-  any proxy;
+- the account's grants, users and login, and the read on the key file that the installer granted it (recorded by the
+  account's SID, so it goes even after the account is deleted), once no other job runs as that account through any
+  proxy. A grant the account already had on the key file is kept, and so is the key file grant of an install made by
+  an earlier version, which didn't record it;
 - the fetcher script, once no other job on the same SQL Server instance runs it from `-InstallDir` (so give each
   instance its own `-InstallDir`).
 

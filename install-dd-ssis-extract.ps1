@@ -17,7 +17,7 @@ param(
   [Parameter(ParameterSetName = 'Install')][int]$HistoryDays = 7,
   # schedule: every n hours (24 = daily) starting at hh:mm, server local time
   [Parameter(ParameterSetName = 'Install')][ValidateRange(1, 24)][int]$EveryHours = 24,
-  [Parameter(ParameterSetName = 'Install')][ValidatePattern('^\d{2}:\d{2}$')][string]$StartTime = '05:00',
+  [Parameter(ParameterSetName = 'Install')][ValidatePattern('^([01]\d|2[0-3]):[0-5]\d$')][string]$StartTime = '05:00',
   # optional ssis/overrides.json for the interpreter (e.g. sql server host -> datadog account mappings)
   [Parameter(ParameterSetName = 'Install')][string]$Overrides,
   # optional http proxy for the upload (default: the system proxy)
@@ -155,9 +155,10 @@ function Remove-AccountGrants([string]$login) {
   $others = Get-AccountUsers $login
   if ($others) { "kept the grants and logins of ${login}: still used by $($others -join ', ')"; return }
   $owned = (Read-State account $login).created
+  # by id, so a renamed environment still loses the grant
   foreach ($item in $owned | Where-Object { $_ -like 'environment:*' }) {
-    $folder, $environment, $permission = $item.Substring(12) -split '\|'
-    Invoke-Sql SSISDB 'DECLARE @u int = DATABASE_PRINCIPAL_ID(@login), @e bigint = (SELECT e.environment_id FROM catalog.environments e JOIN catalog.folders f ON f.folder_id = e.folder_id WHERE f.name = @folder AND e.name = @env); IF @u IS NOT NULL AND @e IS NOT NULL AND EXISTS (SELECT 1 FROM catalog.explicit_object_permissions WHERE object_type = 3 AND object_id = @e AND principal_id = @u AND permission_type = @p) EXEC catalog.revoke_permission 3, @e, @u, @p' @{ '@login' = $login; '@folder' = $folder; '@env' = $environment; '@p' = [int]$permission } | Out-Null
+    $environmentId, $permission = $item.Substring(12) -split '\|'
+    Invoke-Sql SSISDB 'DECLARE @u int = DATABASE_PRINCIPAL_ID(@login); IF @u IS NOT NULL AND EXISTS (SELECT 1 FROM catalog.explicit_object_permissions WHERE object_type = 3 AND object_id = @e AND principal_id = @u AND permission_type = @p) EXEC catalog.revoke_permission 3, @e, @u, @p' @{ '@login' = $login; '@e' = [long]$environmentId; '@p' = [int]$permission } | Out-Null
   }
   foreach ($item in $owned | Where-Object { $_ -like 'folder:*' }) {
     $folder, $permission = $item.Substring(7) -split '\|'
@@ -175,8 +176,11 @@ function Remove-AccountGrants([string]$login) {
   if ($owned -contains 'login') {
     Invoke-Sql master 'DECLARE @q sysname = QUOTENAME(@login); IF SUSER_ID(@login) IS NOT NULL EXEC (N''DROP LOGIN '' + @q)' @{ '@login' = $login } | Out-Null
   }
-  # the installer granted the account read on the key file; the file itself is yours and stays
-  if (Test-Path -LiteralPath $ApiKeyFile -PathType Leaf) { Invoke-Icacls $ApiKeyFile /remove:g $login }
+  # the read on key files the installer granted, by sid so a deleted account's entry still goes; the files are yours
+  foreach ($item in $owned | Where-Object { $_ -like 'keyfile:*' }) {
+    $sid, $path = $item.Substring(8) -split '\|', 2
+    if (Test-Path -LiteralPath $path -PathType Leaf) { Invoke-Icacls $path /remove:g "*$sid" }
+  }
   Remove-State account $login
   "removed what the installer had granted or created for $login ($(@($owned).Count) item(s)); anything that existed before is kept"
 }
@@ -268,6 +272,7 @@ if ($proxyCredential -and $proxyCredential -ne $CredentialName) {
 }
 
 # files: the fetcher readable by the account, outroot writable, key file readable by the account only
+$account = Read-State account $login
 New-Item -ItemType Directory -Force $InstallDir, $OutRoot | Out-Null
 $src = Join-Path $PSScriptRoot 'dd-ssis-extract.ps1'
 $dst = Join-Path $InstallDir 'dd-ssis-extract.ps1'
@@ -275,13 +280,18 @@ if ((Resolve-Path $src).Path -ne [IO.Path]::GetFullPath($dst)) { Copy-Item -Lite
 Invoke-Icacls $InstallDir /grant "${login}:(OI)(CI)RX"
 Invoke-Icacls $OutRoot /grant "${login}:(OI)(CI)M"
 if ($Site -or $IntakeUrl) {
+  $sid = (New-Object Security.Principal.NTAccount $login).Translate([Security.Principal.SecurityIdentifier]).Value
+  $hadGrant = @((Get-Acl -LiteralPath $ApiKeyFile).GetAccessRules($true, $false, [Security.Principal.SecurityIdentifier]) | Where-Object { $_.IdentityReference.Value -eq $sid }).Count
   Invoke-Icacls $ApiKeyFile /inheritance:r /grant:r "${login}:R" '*S-1-5-18:F' '*S-1-5-32-544:F'
+  if (-not $hadGrant) {
+    $account.created += "keyfile:$sid|$ApiKeyFile"
+    Save-State account $login $account
+  }
 }
 
 # minimal grants: read the selected folders' projects, parameters and environments (folder read + read_objects),
 # the executions (ssis_logreader) and the agent jobs and history (sqlagentreaderrole). only what is created here is
 # recorded as owned.
-$account = Read-State account $login
 if (-not ((Invoke-Sql master 'SELECT SUSER_ID(@login) AS id' @{ '@login' = $login }).Rows[0].id -is [int])) {
   Invoke-Sql master 'DECLARE @q sysname = QUOTENAME(@login); EXEC (N''CREATE LOGIN '' + @q + N'' FROM WINDOWS'')' @{ '@login' = $login } | Out-Null
   $account.created += 'login'
@@ -320,7 +330,7 @@ $references = @((Invoke-Sql SSISDB 'SELECT DISTINCT pf.name AS project_folder, p
   Where-Object { $r = $_; $r.folder -notin $folderNames -and @($patterns | Where-Object { "$($r.project_folder)\$($r.project)" -like $_ }).Count })
 foreach ($r in $references) {
   Grant-CatalogPermission 1 $r.folder_id 1 "folder:$($r.folder)|1"
-  Grant-CatalogPermission 3 $r.environment_id 1 "environment:$($r.folder)|$($r.environment)|1"
+  Grant-CatalogPermission 3 $r.environment_id 1 "environment:$($r.environment_id)|1"
 }
 if ($references) { "granted $login read on referenced environment(s) $(($references | ForEach-Object { "$($_.folder)\$($_.environment)" } | Sort-Object -Unique) -join ', ')" }
 
@@ -369,24 +379,28 @@ $start = [int]($StartTime.Replace(':', '')) * 100
 $subday = if ($EveryHours -eq 24) { 1 } else { 8 }
 $interval = if ($EveryHours -eq 24) { 0 } else { $EveryHours }
 $schedule = if ($EveryHours -eq 24) { "daily at $StartTime" } else { "every $EveryHours h from $StartTime" }
+# the job is recorded before anything else is added to it, so a retry after a failure here still owns it
 if (-not $jobId) {
-  $jobId = (Invoke-Sql msdb 'DECLARE @id uniqueidentifier; EXEC dbo.sp_add_job @job_name = @job, @description = @d, @job_id = @id OUTPUT; EXEC dbo.sp_add_jobserver @job_id = @id; SELECT @id AS id' @{ '@job' = $JobName; '@d' = $jobDescription }).Rows[0].id
+  $jobId = (Invoke-Sql msdb 'DECLARE @id uniqueidentifier; EXEC dbo.sp_add_job @job_name = @job, @description = @d, @job_id = @id OUTPUT; SELECT @id AS id' @{ '@job' = $JobName; '@d' = $jobDescription }).Rows[0].id
 }
 Save-State job $JobName @{ created = @("job:$jobId") }
 Invoke-Sql msdb @'
+IF NOT EXISTS (SELECT 1 FROM dbo.sysjobservers WHERE job_id = @id) EXEC dbo.sp_add_jobserver @job_id = @id;
 IF NOT EXISTS (SELECT 1 FROM dbo.sysjobsteps WHERE job_id = @id AND step_id = 1)
   EXEC dbo.sp_add_jobstep @job_id = @id, @step_name = N'fetch', @subsystem = N'CmdExec', @command = @command, @proxy_name = @proxy, @output_file_name = @log;
 ELSE IF NOT EXISTS (SELECT 1 FROM dbo.sysjobsteps s JOIN dbo.sysproxies p ON p.proxy_id = s.proxy_id
                     WHERE s.job_id = @id AND s.step_id = 1 AND s.command = @command AND p.name = @proxy AND s.output_file_name = @log)
   EXEC dbo.sp_update_jobstep @job_id = @id, @step_id = 1, @command = @command, @proxy_name = @proxy, @output_file_name = @log;
 DECLARE @sid int = (SELECT TOP 1 schedule_id FROM dbo.sysjobschedules WHERE job_id = @id);
-IF @sid IS NOT NULL AND EXISTS (SELECT 1 FROM dbo.sysjobschedules WHERE schedule_id = @sid AND job_id <> @id)
+DECLARE @shared bit = CASE WHEN EXISTS (SELECT 1 FROM dbo.sysjobschedules WHERE schedule_id = @sid AND job_id <> @id) THEN 1 ELSE 0 END;
+-- the job's own schedule is added before a shared one is detached, so a failure leaves the job scheduled
+IF @sid IS NULL OR @shared = 1
 BEGIN
-  EXEC dbo.sp_detach_schedule @job_id = @id, @schedule_id = @sid, @delete_unused_schedule = 0;
-  SET @sid = NULL;
+  DECLARE @r int;
+  EXEC @r = dbo.sp_add_jobschedule @job_id = @id, @name = @schedule, @freq_type = 4, @freq_interval = 1, @freq_subday_type = @subday, @freq_subday_interval = @interval, @active_start_time = @start;
+  IF @r <> 0 THROW 50000, N'could not add the job''s schedule; its schedule is unchanged', 1;
+  IF @shared = 1 EXEC dbo.sp_detach_schedule @job_id = @id, @schedule_id = @sid, @delete_unused_schedule = 0;
 END
-IF @sid IS NULL
-  EXEC dbo.sp_add_jobschedule @job_id = @id, @name = @schedule, @freq_type = 4, @freq_interval = 1, @freq_subday_type = @subday, @freq_subday_interval = @interval, @active_start_time = @start;
 ELSE IF NOT EXISTS (SELECT 1 FROM dbo.sysschedules WHERE schedule_id = @sid AND name = @schedule AND freq_type = 4 AND freq_interval = 1
                     AND freq_subday_type = @subday AND freq_subday_interval = @interval AND active_start_time = @start)
   EXEC dbo.sp_update_schedule @schedule_id = @sid, @new_name = @schedule, @freq_type = 4, @freq_interval = 1, @freq_subday_type = @subday, @freq_subday_interval = @interval, @active_start_time = @start;

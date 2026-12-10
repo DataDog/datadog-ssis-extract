@@ -490,14 +490,14 @@ function Send-PendingImports {
   $sent = Join-Path $OutRoot 'sent'
   New-Item -ItemType Directory -Force $sent | Out-Null
   foreach ($zip in (Get-ChildItem $OutRoot -File -Filter 'ssis-*.zip' | Sort-Object Name)) {
-    if ($zip.Length -gt $MaxImportBytes) {
-      $rejected = Join-Path $OutRoot 'rejected'
-      New-Item -ItemType Directory -Force $rejected | Out-Null
-      Move-Item $zip.FullName (Join-Path $rejected $zip.Name) -Force
-      [pscustomobject]@{ Name = $zip.Name; ImportId = $null; Status = $null; Error = "$($zip.Length) bytes, over the intake's $MaxImportBytes byte limit; not uploaded, moved to $rejected (narrow -Projects or lower -HistoryDays)" }
-      continue
-    }
     try {
+      if ($zip.Length -gt $MaxImportBytes) {
+        $rejected = Join-Path $OutRoot 'rejected'
+        New-Item -ItemType Directory -Force $rejected | Out-Null
+        Move-Item $zip.FullName (Join-Path $rejected $zip.Name) -Force
+        [pscustomobject]@{ Name = $zip.Name; ImportId = $null; Status = $null; Error = "$($zip.Length) bytes, over the intake's $MaxImportBytes byte limit; not uploaded, moved to $rejected (narrow -Projects or lower -HistoryDays)" }
+        continue
+      }
       $result = Send-Import -ZipPath $zip.FullName -IntakeUrl $IntakeUrl -ApiKey $ApiKey -Proxy $Proxy
       Move-Item $zip.FullName (Join-Path $sent $zip.Name) -Force
       [pscustomobject]@{ Name = $zip.Name; ImportId = $result.ImportId; Status = $result.Status; Error = $null }
