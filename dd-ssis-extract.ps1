@@ -15,7 +15,7 @@ param(
   [string]$Overrides,
   [string]$Site,
   [string]$IntakeUrl,
-  [string]$ApiKey = $env:DD_API_KEY,
+  [string]$ApiKey,
   [string]$ApiKeyFile,
   [string]$Proxy
 )
@@ -25,7 +25,7 @@ Add-Type -AssemblyName System.IO.Compression.FileSystem
 [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
 [Net.ServicePointManager]::Expect100Continue = $false
 
-$ExtractorVersion = '0.6.0'
+$ExtractorVersion = '0.6.1'
 
 # the intake's body cap: an import over it is refused before uploading. raise it here and in the intake together.
 $MaxImportBytes = 32MB
@@ -34,7 +34,8 @@ $Utf8 = New-Object Text.UTF8Encoding $false
 # secrets never leave the host: values of parameters/variables flagged sensitive, password and api key values in
 # SQL Server Agent command lines, job history messages and ssis event messages (which echo command output and
 # connection strings)
-$SecretPattern = '(?i)\b(password|pwd|[a-z_]*api_?key)(\s*=\s*)("[^"]*"|[^;"]*)'
+# a quoted value is matched whole, ; included, with doubled quotes inside it
+$SecretPattern = '(?i)\b(password|pwd|[a-z_]*api_?key)(\s*=\s*)("(?:""|[^"])*"|''(?:''''|[^''])*''|[^;"]*)'
 $ApiKeyArgPattern = '(?i)(-ApiKey[\s:]+)("[^"]*"|''[^'']*''|\S+)'
 $Redactions = @(
   'rows with sensitive = 1: every *value column is set to null'
@@ -252,7 +253,7 @@ function Select-SqlAgentRows($Jobs, $Steps, $Schedules, $History, [scriptblock]$
     Jobs = @($Jobs | Where-Object { & $keep $_ })
     Steps = @($Steps | Where-Object { & $keep $_ })
     Schedules = @($Schedules | Where-Object { & $keep $_ })
-    History = @($History | Where-Object { & $keep $_ })
+    History = @(if ($null -ne $History) { $History | Where-Object { & $keep $_ } })
   }
 }
 
@@ -362,11 +363,20 @@ function Read-ImportManifest([string]$ZipPath) {
   } finally { $zip.Dispose() }
 }
 
+# the api key must not travel in cleartext: https, or http only to this host (a local test intake)
+function Test-IntakeUrl([string]$Url) {
+  $uri = $null
+  [uri]::TryCreate($Url, [UriKind]::Absolute, [ref]$uri) -and ($uri.Scheme -eq 'https' -or ($uri.Scheme -eq 'http' -and $uri.IsLoopback))
+}
+
 # one http call; returns status and body for any http status, throws on transport errors. the api key only
-# travels in a header and is never part of a message.
+# travels in a header and is never part of a message. redirects are not followed, so the key never goes to another
+# url; a 3xx comes back as a status like any other.
 function Invoke-Intake {
   param([string]$Method, [string]$Url, [string]$ApiKey, [string]$Proxy, [byte[]]$Body, [string]$ContentType, [Collections.IDictionary]$Headers = @{})
+  if (-not (Test-IntakeUrl $Url)) { throw "refusing to send the api key to ${Url}: the intake url must be https (http only to localhost)" }
   $req = [Net.HttpWebRequest][Net.WebRequest]::Create($Url)
+  $req.AllowAutoRedirect = $false
   $req.Method = $Method
   $req.UserAgent = 'dd-ssis-extract'
   $req.Accept = 'application/json'
@@ -447,8 +457,6 @@ function Send-Import {
     [double]$RetryBaseSeconds = 2
   )
   $m = Read-ImportManifest $ZipPath
-  $size = (Get-Item $ZipPath).Length
-  if ($size -gt $MaxImportBytes) { throw "$ZipPath is $size bytes, over the intake's $MaxImportBytes byte limit; not uploaded" }
   $url = $IntakeUrl.TrimEnd('/') + '/api/v1/data-observability/imports'
   $r = Invoke-IntakeRetry -MaxAttempts $MaxAttempts -RetryBaseSeconds $RetryBaseSeconds -Call @{
     Method = 'POST'; Url = $url; ApiKey = $ApiKey; Proxy = $Proxy; Body = [IO.File]::ReadAllBytes($ZipPath); ContentType = 'application/zip'
@@ -467,7 +475,9 @@ function Send-Import {
 }
 
 # uploads every ssis-*.zip left in OutRoot (this run's and any earlier failed ones), oldest first, moving each to
-# OutRoot\sent when done; sent imports older than KeepSentDays are deleted. returns one result per zip.
+# OutRoot\sent when done; sent imports older than KeepSentDays are deleted. a zip over the intake's size limit can
+# never be uploaded, so it moves to OutRoot\rejected and is reported once instead of failing every later run.
+# returns one result per zip.
 function Send-PendingImports {
   param(
     [Parameter(Mandatory)][string]$OutRoot,
@@ -479,6 +489,13 @@ function Send-PendingImports {
   $sent = Join-Path $OutRoot 'sent'
   New-Item -ItemType Directory -Force $sent | Out-Null
   foreach ($zip in (Get-ChildItem $OutRoot -File -Filter 'ssis-*.zip' | Sort-Object Name)) {
+    if ($zip.Length -gt $MaxImportBytes) {
+      $rejected = Join-Path $OutRoot 'rejected'
+      New-Item -ItemType Directory -Force $rejected | Out-Null
+      Move-Item $zip.FullName (Join-Path $rejected $zip.Name) -Force
+      [pscustomobject]@{ Name = $zip.Name; ImportId = $null; Status = $null; Error = "$($zip.Length) bytes, over the intake's $MaxImportBytes byte limit; not uploaded, moved to $rejected (narrow -Projects or lower -HistoryDays)" }
+      continue
+    }
     try {
       $result = Send-Import -ZipPath $zip.FullName -IntakeUrl $IntakeUrl -ApiKey $ApiKey -Proxy $Proxy
       Move-Item $zip.FullName (Join-Path $sent $zip.Name) -Force
@@ -494,6 +511,12 @@ $Projects = Split-List $Projects
 if (-not $Projects) {
   "usage: dd-ssis-extract.ps1 -Projects '<folder>\<project>'[,'<folder>\<project pattern>'...] [-Site datadoghq.com -ApiKeyFile <path>] ..."
   'error: -Projects is required: name the SSIS projects to extract (folder\project, -like wildcards); nothing was extracted or sent'
+  exit 1
+}
+# -Site datadoghq.com uploads to that site's import intake; -IntakeUrl overrides it (e.g. a local fake)
+if (-not $IntakeUrl -and $Site) { $IntakeUrl = Get-IntakeUrl $Site }
+if ($IntakeUrl -and -not (Test-IntakeUrl $IntakeUrl)) {
+  "error: -IntakeUrl $IntakeUrl must be https (http only to localhost); nothing was extracted or sent"
   exit 1
 }
 $b = New-Import $OutRoot ([ordered]@{ id = ($SqlServer -split '[\\,]')[0] }) $HistoryDays
@@ -567,13 +590,13 @@ $zip = Complete-Import $b
 $b.Errors | ForEach-Object { "error: $($_.source): $($_.message)" }
 $b.Notes | ForEach-Object { "note: $($_.source): $($_.message)" }
 $failed = $b.Errors.Count -gt 0
-# -Site datadoghq.com uploads to that site's import intake; -IntakeUrl overrides it (e.g. a local fake)
-if (-not $IntakeUrl -and $Site) { $IntakeUrl = Get-IntakeUrl $Site }
 if ($IntakeUrl) {
-  # DD_API_KEY (or -ApiKey) first; else the file only the extraction account can read (the SQL Server Agent setup)
+  # -ApiKey first, then the key file (the SQL Server Agent setup, so one job's file always wins over a DD_API_KEY
+  # the host happens to set), then DD_API_KEY
   if (-not $ApiKey -and $ApiKeyFile) {
     try { $ApiKey = Read-ApiKeyFile $ApiKeyFile } catch { "error: $($_.Exception.Message)"; exit 1 }
   }
+  if (-not $ApiKey) { $ApiKey = $env:DD_API_KEY }
   if (-not $ApiKey) { 'error: uploading needs DD_API_KEY, -ApiKey or -ApiKeyFile'; exit 1 }
   foreach ($r in (Send-PendingImports -OutRoot $OutRoot -IntakeUrl $IntakeUrl -ApiKey $ApiKey -Proxy $Proxy)) {
     if ($r.Error) { "upload failed: $($r.Name): $($r.Error)"; $failed = $true } else { "uploaded $($r.Name) as import $($r.ImportId) (HTTP $($r.Status))" }

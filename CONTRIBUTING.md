@@ -11,7 +11,9 @@ First of all, thanks for contributing! This document provides some basic guideli
 
 1. Fork the repository and create your branch from `main`.
 2. Make your changes with clear commit messages.
-3. Submit a pull request describing your changes and how you tried them (SQL Server and PowerShell versions).
+3. Run the unit checks (`pwsh -NoProfile -File tests/unit.ps1`; they need no SQL Server) and try your change against
+   an SSIS catalog.
+4. Submit a pull request describing your changes and how you tried them (SQL Server and PowerShell versions).
 
 ## License
 
