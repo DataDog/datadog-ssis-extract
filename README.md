@@ -168,7 +168,7 @@ and only once no other job still uses them:
 - the credential, once no proxy uses it;
 - the account's grants, users and login, and the read on the key file that the installer granted it (recorded by the
   account's SID, so it goes even after the account is deleted), once no other job runs as that account through any
-  proxy. A grant the account already had on the key file is kept;
+  proxy. A read grant the account already had on the key file is kept;
 - the fetcher script, once no other job on the same SQL Server instance runs it from `-InstallDir` (so give each
   instance its own `-InstallDir`).
 

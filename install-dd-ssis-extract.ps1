@@ -271,12 +271,15 @@ Invoke-Icacls $InstallDir /grant "${login}:(OI)(CI)RX"
 Invoke-Icacls $OutRoot /grant "${login}:(OI)(CI)M"
 if ($Site -or $IntakeUrl) {
   $sid = (New-Object Security.Principal.NTAccount $login).Translate([Security.Principal.SecurityIdentifier]).Value
-  $hadGrant = @((Get-Acl -LiteralPath $ApiKeyFile).GetAccessRules($true, $false, [Security.Principal.SecurityIdentifier]) | Where-Object { $_.IdentityReference.Value -eq $sid }).Count
-  Invoke-Icacls $ApiKeyFile /inheritance:r /grant:r "${login}:R" '*S-1-5-18:F' '*S-1-5-32-544:F'
-  if (-not $hadGrant) {
+  $hadRead = @((Get-Acl -LiteralPath $ApiKeyFile).GetAccessRules($true, $false, [Security.Principal.SecurityIdentifier]) | Where-Object {
+    $_.IdentityReference.Value -eq $sid -and $_.AccessControlType -eq 'Allow' -and ($_.FileSystemRights -band [Security.AccessControl.FileSystemRights]::ReadData)
+  }).Count
+  # recorded before the acl changes, so a failure in between still leaves the grant to uninstall
+  if (-not $hadRead) {
     $account.created += "keyfile:$sid|$ApiKeyFile"
     Save-State account $login $account
   }
+  Invoke-Icacls $ApiKeyFile /inheritance:r /grant:r "${login}:R" '*S-1-5-18:F' '*S-1-5-32-544:F'
 }
 
 # minimal grants: read the selected folders' projects, parameters and environments (folder read + read_objects),
